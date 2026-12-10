@@ -1,0 +1,1 @@
+The app no longer closes right after it is started. A list entry for an app that was uninstalled since it was added used to crash the app on every launch; such entries are now skipped and removed from the list automatically.
