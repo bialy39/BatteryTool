@@ -2,7 +2,6 @@ package io.github.domi04151309.batterytool.activities
 
 import android.Manifest
 import android.content.Intent
-import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -10,6 +9,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.util.Log
 import android.view.View
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -28,6 +28,8 @@ import io.github.domi04151309.batterytool.adapters.SimpleListAdapter
 import io.github.domi04151309.batterytool.data.RunningAppItem
 import io.github.domi04151309.batterytool.data.SimpleListItem
 import io.github.domi04151309.batterytool.helpers.AppHelper
+import io.github.domi04151309.batterytool.helpers.BlockedAppSections
+import io.github.domi04151309.batterytool.helpers.Global
 import io.github.domi04151309.batterytool.helpers.P
 import io.github.domi04151309.batterytool.helpers.Root
 import io.github.domi04151309.batterytool.interfaces.RecyclerViewHelperInterface
@@ -175,22 +177,22 @@ class MainActivity : BaseActivity(), RecyclerViewHelperInterface {
     private fun loadRunningApps() =
         Thread {
             val requestedMode = mode
-            val runningApps = AppHelper.loadRunningApps(this)
-            val items =
-                runningApps.ifEmpty {
-                    listOf(
-                        // No package: the adapter hides the Kill button and lets the summary wrap.
-                        RunningAppItem(
-                            title = resources.getString(R.string.running_empty),
-                            summary = resources.getString(R.string.running_empty_summary),
-                            icon = ResourcesCompat.getDrawable(resources, R.drawable.ic_empty, theme),
-                            packageName = null,
-                        ),
-                    )
-                }
-
+            val runningApps = runningItemsOnDisk()
             runOnUiThread {
                 if (mode == requestedMode) {
+                    val items =
+                        runningApps.ifEmpty {
+                            listOf(
+                                // No package: the adapter hides the Kill button and lets the
+                                // summary wrap.
+                                RunningAppItem(
+                                    title = resources.getString(R.string.running_empty),
+                                    summary = resources.getString(R.string.running_empty_summary),
+                                    icon = ResourcesCompat.getDrawable(resources, R.drawable.ic_empty, theme),
+                                    packageName = null,
+                                ),
+                            )
+                        }
                     runningItems.clear()
                     runningItems.addAll(items)
                     recyclerView.adapter = RunningAppsAdapter(runningItems, ::onKill)
@@ -198,58 +200,50 @@ class MainActivity : BaseActivity(), RecyclerViewHelperInterface {
             }
         }.start()
 
+    @Suppress("TooGenericExceptionCaught")
+    private fun runningItemsOnDisk(): List<RunningAppItem> =
+        try {
+            AppHelper.loadRunningApps(this)
+        } catch (exception: Exception) {
+            // A row that cannot be built must never take the whole process down.
+            Log.e(Global.LOG_TAG, "Could not load the running apps", exception)
+            emptyList()
+        }
+
     private fun loadBlockedApps() =
         Thread {
             val requestedMode = mode
-            val blacklist = P.getBlacklist(this)
-            val soonApps: MutableList<SimpleListItem> = ArrayList(blacklist.size / 2)
-            val stoppedApps: MutableList<SimpleListItem> = ArrayList(blacklist.size / 2)
-            // Same computation as the one hibernateApps() stops with, so this section is the
-            // exact set of apps that disappear once the screen goes off.
-            val soon = AppHelper.pendingStopApps(this, blacklist)
-
-            @Suppress("LoopWithTooManyJumpStatements")
-            for (app in blacklist) {
-                val listItem = AppHelper.generateListItem(this, app)
-                if (
-                    packageManager.getApplicationInfo(
-                        listItem.summary,
-                        PackageManager.GET_META_DATA,
-                    ).flags and ApplicationInfo.FLAG_STOPPED != 0
-                ) {
-                    stoppedApps.add(listItem)
-                    continue
-                }
-                if (soon.contains(listItem.summary)) {
-                    soonApps.add(listItem)
-                    continue
-                }
-            }
-
-            val emptyList =
-                listOf(
-                    SimpleListItem(
-                        resources.getString(R.string.main_empty),
-                        resources.getString(R.string.main_empty_summary),
-                        ResourcesCompat.getDrawable(resources, R.drawable.ic_empty, theme),
-                    ),
-                )
-
-            val items: MutableList<SimpleListItem> = arrayListOf()
-            items.add(SimpleListItem(summary = resources.getString(R.string.main_stopped_soon)))
-            items.addAll(soonApps.ifEmpty { emptyList })
-            items.add(SimpleListItem(summary = resources.getString(R.string.main_stopped)))
-            items.addAll(stoppedApps.ifEmpty { emptyList })
-
-            Looper.prepare()
+            val sections = blockedSections()
             runOnUiThread {
                 if (mode == requestedMode) {
+                    val items: MutableList<SimpleListItem> = arrayListOf()
+                    items.add(SimpleListItem(summary = resources.getString(R.string.main_stopped_soon)))
+                    items.addAll(sections.soon.ifEmpty { listOf(emptySectionItem()) })
+                    items.add(SimpleListItem(summary = resources.getString(R.string.main_stopped)))
+                    items.addAll(sections.stopped.ifEmpty { listOf(emptySectionItem()) })
                     listItems.clear()
                     listItems.addAll(items)
                     recyclerView.adapter = SimpleListAdapter(listItems, this)
                 }
             }
         }.start()
+
+    @Suppress("TooGenericExceptionCaught")
+    private fun blockedSections(): BlockedAppSections =
+        try {
+            AppHelper.blockedAppSections(this)
+        } catch (exception: Exception) {
+            // A row that cannot be built must never take the whole process down.
+            Log.e(Global.LOG_TAG, "Could not build the list of blocked apps", exception)
+            BlockedAppSections(emptyList(), emptyList(), emptySet())
+        }
+
+    private fun emptySectionItem() =
+        SimpleListItem(
+            resources.getString(R.string.main_empty),
+            resources.getString(R.string.main_empty_summary),
+            ResourcesCompat.getDrawable(resources, R.drawable.ic_empty, theme),
+        )
 
     private fun onKill(position: Int) {
         // The package comes from the item itself; placeholder rows have none and are never killed.

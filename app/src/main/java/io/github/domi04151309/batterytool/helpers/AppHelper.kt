@@ -10,15 +10,21 @@ import io.github.domi04151309.batterytool.data.RunningAppItem
 import io.github.domi04151309.batterytool.data.SimpleListItem
 import io.github.domi04151309.batterytool.services.NotificationService
 
+/** The two sections of the blocked apps list plus the entries whose app is no longer installed. */
+internal data class BlockedAppSections(
+    val soon: List<SimpleListItem>,
+    val stopped: List<SimpleListItem>,
+    val missing: Set<String>,
+)
+
 object AppHelper {
     fun generateListItem(
         context: Context,
         packageName: String,
     ): SimpleListItem =
-        SimpleListItem(
-            title = appTitle(context, packageName),
-            summary = packageName,
-            icon = context.packageManager.getApplicationIcon(packageName),
+        generateListItem(
+            context,
+            context.packageManager.getApplicationInfo(packageName, PackageManager.GET_META_DATA),
         )
 
     fun generateListItem(
@@ -26,10 +32,47 @@ object AppHelper {
         applicationInfo: ApplicationInfo,
     ): SimpleListItem =
         SimpleListItem(
-            applicationInfo.loadLabel(context.packageManager).toString(),
-            applicationInfo.packageName,
-            applicationInfo.loadIcon(context.packageManager),
+            title = appTitle(context, applicationInfo),
+            summary = applicationInfo.packageName,
+            icon = applicationInfo.loadIcon(context.packageManager),
         )
+
+    /**
+     * Splits the blacklist into the two sections the list shows: apps that will be stopped once the
+     * screen has been off long enough and apps that are stopped already. Entries whose app is gone
+     * are reported in [BlockedAppSections.missing] and dropped from the stored list, so a single
+     * uninstalled app cannot break the list forever.
+     */
+    internal fun blockedAppSections(context: Context): BlockedAppSections {
+        val blacklist = P.getBlacklist(context)
+        val soon = pendingStopApps(context, blacklist)
+        val soonApps = mutableListOf<SimpleListItem>()
+        val stoppedApps = mutableListOf<SimpleListItem>()
+        val missing = mutableSetOf<String>()
+        for (packageName in blacklist) {
+            // An app can be uninstalled long after it was added to the list. Looking it up used to
+            // throw out of the list thread and killed the process, so the list could not be opened
+            // until the entry was gone.
+            val applicationInfo =
+                try {
+                    context.packageManager.getApplicationInfo(packageName, PackageManager.GET_META_DATA)
+                } catch (exception: PackageManager.NameNotFoundException) {
+                    Log.w(Global.LOG_TAG, exception)
+                    missing.add(packageName)
+                    continue
+                }
+            val listItem = generateListItem(context, applicationInfo)
+            when {
+                applicationInfo.flags and ApplicationInfo.FLAG_STOPPED != 0 -> stoppedApps.add(listItem)
+                soon.contains(packageName) -> soonApps.add(listItem)
+            }
+        }
+        if (missing.isNotEmpty()) {
+            P.setBlacklist(context, blacklist - missing)
+            Log.i(Global.LOG_TAG, "Removed ${missing.size} uninstalled apps from the list")
+        }
+        return BlockedAppSections(soonApps, stoppedApps, missing)
+    }
 
     /**
      * User apps that currently have a process but are not in the foreground, sorted by their label.
@@ -125,10 +168,11 @@ object AppHelper {
         packageName: String,
     ): RunningAppItem? =
         try {
+            val listItem = generateListItem(context, packageName)
             RunningAppItem(
-                title = appTitle(context, packageName),
-                summary = packageName,
-                icon = context.packageManager.getApplicationIcon(packageName),
+                title = listItem.title,
+                summary = listItem.summary,
+                icon = listItem.icon,
                 packageName = packageName,
             )
         } catch (exception: PackageManager.NameNotFoundException) {
@@ -139,11 +183,10 @@ object AppHelper {
 
     private fun appTitle(
         context: Context,
-        packageName: String,
+        applicationInfo: ApplicationInfo,
     ): String {
-        val info = context.packageManager.getApplicationInfo(packageName, PackageManager.GET_META_DATA)
-        val label = context.packageManager.getApplicationLabel(info).toString()
-        return if (P.getForced(context).contains(packageName)) {
+        val label = applicationInfo.loadLabel(context.packageManager).toString()
+        return if (P.getForced(context).contains(applicationInfo.packageName)) {
             label + " " + context.resources.getString(R.string.main_forced)
         } else {
             label

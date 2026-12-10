@@ -11,24 +11,27 @@ class Application : android.app.Application() {
     override fun onCreate() {
         super.onCreate()
         DynamicColors.applyToActivitiesIfAvailable(this)
-        removeSystemApps()
+        pruneBlacklist()
     }
 
-    private fun removeSystemApps() {
+    private fun pruneBlacklist() {
+        // A stale entry is not only dead weight in the list: the list itself cannot be built while
+        // an entry points at an app that is gone or at a system app.
         val blacklist = P.getBlacklist(this)
         if (blacklist.isEmpty()) return
-        val systemApps = blacklist.filter { isSystemApp(it) }.toSet()
-        if (systemApps.isEmpty()) return
-        P.setBlacklist(this, blacklist - systemApps)
-        Log.i(Global.LOG_TAG, "Removed ${systemApps.size} system apps from the blacklist")
+        val removable = blacklist.filterNot { canBeStopped(it) }.toSet()
+        if (removable.isEmpty()) return
+        P.setBlacklist(this, blacklist - removable)
+        Log.i(Global.LOG_TAG, "Removed ${removable.size} invalid apps from the list: $removable")
     }
 
-    private fun isSystemApp(packageName: String): Boolean =
+    private fun canBeStopped(packageName: String): Boolean =
         try {
             packageManager
                 .getApplicationInfo(packageName, 0)
-                .flags and ApplicationInfo.FLAG_SYSTEM != 0
+                .flags and ApplicationInfo.FLAG_SYSTEM == 0
         } catch (exception: PackageManager.NameNotFoundException) {
+            // Uninstalled since it was added.
             Log.w(Global.LOG_TAG, exception)
             false
         }
